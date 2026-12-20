@@ -1,0 +1,1650 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<meta name="description" content="PortalTab Pong — serverless two-PC networked Pong over WebRTC. Vanilla HTML/CSS/JS, zero dependencies." />
+<title>PORTALTAB PONG — two-PC networked arcade</title>
+<style>
+/* ============================================================================
+   PORTALTAB PONG — 1980s black-screen arcade skin.
+   Pure black, white phosphor, one accent (#00ff66). No external fonts/assets.
+   ========================================================================== */
+:root{
+  --bg:#000000;
+  --fg:#ffffff;
+  --dim:#8a8a8a;
+  --accent:#00ff66;   /* the one accent: seam / portal / connection status */
+  --danger:#ff3333;
+  --mono:"Courier New","Consolas","Lucida Console",monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0;
+  background:var(--bg);
+  color:var(--fg);
+  font-family:var(--mono);
+  font-size:14px;
+  letter-spacing:1px;
+  text-transform:uppercase;
+  overflow:hidden;
+  -webkit-tap-highlight-color:transparent;
+  touch-action:none;
+  -webkit-font-smoothing:none;
+  text-rendering:geometricPrecision;
+}
+.hidden{display:none !important}
+.sr{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;
+    clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}
+
+/* ---------- court canvas ---------- */
+#court{
+  position:fixed;inset:0;width:100%;height:100%;display:block;
+  background:#000;image-rendering:pixelated;image-rendering:crisp-edges;
+  touch-action:none;
+}
+
+/* ---------- CRT: scanlines + vignette + slow flicker ---------- */
+#crt{
+  position:fixed;inset:0;z-index:4;pointer-events:none;
+  background:repeating-linear-gradient(
+    to bottom,
+    rgba(255,255,255,.055) 0px,
+    rgba(255,255,255,.055) 1px,
+    rgba(0,0,0,0) 1px,
+    rgba(0,0,0,0) 3px);
+  animation:flicker 4.2s steps(1,end) infinite;
+}
+#crt::after{
+  content:"";position:absolute;inset:-8%;
+  background:radial-gradient(ellipse at center, rgba(0,0,0,0) 40%, rgba(0,0,0,.55) 78%, rgba(0,0,0,.85) 100%);
+}
+@keyframes flicker{
+  0%,93%,100%{opacity:1}
+  94%{opacity:.86}
+  95%{opacity:1}
+  96%{opacity:.92}
+  97%{opacity:1}
+}
+
+/* ---------- scoreboard ---------- */
+#scoreboard{
+  position:fixed;top:0;left:0;right:0;z-index:6;
+  display:flex;flex-direction:column;align-items:center;gap:6px;
+  padding:calc(8px + env(safe-area-inset-top)) 12px 0;
+  pointer-events:none;text-align:center;
+}
+.scores{display:flex;align-items:flex-end;justify-content:center;gap:clamp(10px,3vw,26px)}
+.side{display:flex;flex-direction:column;align-items:center;gap:2px}
+.side .label{font-size:clamp(8px,1.5vw,11px);color:var(--dim);letter-spacing:3px}
+.side .num{
+  font-size:clamp(26px,6.5vw,56px);line-height:1;font-weight:bold;
+  text-shadow:0 0 10px rgba(255,255,255,.35);
+  display:inline-block;
+}
+.dash{font-size:clamp(18px,4vw,38px);color:var(--dim);line-height:1;padding-bottom:.18em}
+.num.pop{animation:pop .18s steps(2,end) 1}
+@keyframes pop{from{transform:scale(1.75)}to{transform:scale(1)}}
+.pill{
+  font-size:10px;letter-spacing:2px;padding:2px 9px;
+  border:1px solid var(--dim);color:var(--dim);
+}
+.pill.connected{border-color:var(--accent);color:var(--accent);text-shadow:0 0 7px var(--accent)}
+.pill.disconnected{border-color:var(--danger);color:var(--danger);text-shadow:0 0 7px rgba(255,51,51,.7)}
+.pill.waiting{border-color:var(--dim);color:var(--dim)}
+
+/* ---------- HUD ---------- */
+#hud{
+  position:fixed;left:0;right:0;bottom:0;z-index:6;
+  display:flex;justify-content:space-between;align-items:flex-end;gap:10px;
+  padding:10px 12px calc(10px + env(safe-area-inset-bottom));
+  font-size:10px;color:var(--dim);letter-spacing:2px;pointer-events:none;
+}
+#hud .hint{max-width:62%;line-height:1.6}
+#hud .hint b{color:var(--fg);font-weight:bold}
+#hud .actions{display:flex;gap:8px;pointer-events:auto}
+
+/* ---------- pixel buttons (hard bevel, no easing) ---------- */
+.btn{
+  font-family:var(--mono);font-size:12px;font-weight:bold;
+  letter-spacing:2px;text-transform:uppercase;
+  color:var(--fg);background:#000;
+  border:2px solid var(--fg);
+  padding:9px 16px;cursor:pointer;
+  box-shadow:4px 4px 0 rgba(255,255,255,.38);
+  transition:none;
+  user-select:none;
+}
+.btn:hover{background:#111}
+.btn:active{transform:translate(4px,4px);box-shadow:none;background:var(--fg);color:#000}
+.btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.btn.small{font-size:10px;padding:6px 11px;box-shadow:3px 3px 0 rgba(255,255,255,.38)}
+.btn.ghost{border-color:var(--dim);color:var(--dim);box-shadow:4px 4px 0 rgba(138,138,138,.3)}
+.btn.ghost:hover{color:var(--fg);border-color:var(--fg)}
+.btn[disabled]{opacity:.4;cursor:not-allowed}
+
+/* ---------- handshake / attract overlay ---------- */
+#overlay{
+  position:fixed;inset:0;z-index:10;background:#000;
+  display:flex;align-items:center;justify-content:center;
+  padding:16px;overflow-y:auto;overscroll-behavior:contain;
+}
+#overlay.hidden{display:none}
+.attract{width:100%;max-width:580px;display:flex;flex-direction:column;gap:14px;text-align:center}
+.title{
+  margin:0;font-size:clamp(19px,5.6vw,36px);letter-spacing:5px;font-weight:bold;
+  text-shadow:0 0 12px rgba(255,255,255,.45);line-height:1.25;
+}
+.title em{font-style:normal;color:var(--accent);text-shadow:0 0 12px var(--accent)}
+.sub{margin:0;color:var(--dim);font-size:10px;letter-spacing:3px;line-height:1.8}
+.panel{
+  display:flex;flex-direction:column;gap:9px;text-align:left;
+  border:1px solid rgba(255,255,255,.28);padding:12px;background:#000;
+}
+.panel.hidden{display:none}
+label{font-size:10px;color:var(--dim);letter-spacing:2px;line-height:1.5}
+textarea{
+  width:100%;min-height:62px;resize:vertical;
+  background:#000;color:var(--fg);
+  border:1px solid rgba(255,255,255,.3);
+  font-family:var(--mono);font-size:11px;line-height:1.45;
+  letter-spacing:0;text-transform:none;
+  padding:8px;word-break:break-all;overflow-wrap:anywhere;
+}
+textarea::placeholder{color:#555}
+textarea:focus-visible{outline:1px solid var(--accent);outline-offset:1px}
+.row{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+.msg{min-height:16px;margin:0;font-size:11px;letter-spacing:2px;color:var(--dim);line-height:1.6}
+.msg.err{color:var(--danger)}
+.msg.ok{color:var(--accent)}
+.blink{animation:blink 1.4s steps(1,end) infinite}
+@keyframes blink{0%,69%{opacity:1}70%,100%{opacity:0}}
+.steps{counter-reset:s;font-size:10px;color:var(--dim);letter-spacing:2px;line-height:1.9}
+
+/* ---------- footer build stamp ---------- */
+#stamp{
+  position:fixed;left:8px;bottom:2px;z-index:7;
+  font-size:9px;letter-spacing:1px;color:#3d3d3d;pointer-events:none;
+}
+
+/* ---------- reduced motion: no flicker, no blink, no easing ---------- */
+@media (prefers-reduced-motion: reduce){
+  #crt{animation:none}
+  .blink{animation:none;opacity:1}
+  .num.pop{animation:none}
+  .btn:active{transform:none}
+}
+@media (max-width:560px){
+  #hud{flex-direction:column;align-items:stretch;gap:8px;
+       padding-bottom:calc(20px + env(safe-area-inset-bottom))}
+  #hud .hint{max-width:100%;font-size:9px}
+  #hud .actions{justify-content:flex-end}
+  .btn{padding:8px 12px;font-size:11px}
+  #stamp{font-size:8px}
+}
+</style>
+</head>
+<body>
+
+<!-- The court. Canvas is used for the game (60fps, crisp pixel scaling). -->
+<canvas id="court" role="img"
+        aria-label="PortalTab Pong court: your half of the court with your paddle, the ball, and the glowing seam at the centre. Use W and S or the arrow keys to move your paddle."></canvas>
+
+<!-- CRT overlay: scanlines + vignette. Purely decorative. -->
+<div id="crt" aria-hidden="true"></div>
+
+<header id="scoreboard" aria-live="polite">
+  <div class="scores" aria-hidden="true">
+    <div class="side"><span class="label">HOST</span><span class="num" id="hostScore">0</span></div>
+    <span class="dash">—</span>
+    <div class="side"><span class="label">GUEST</span><span class="num" id="guestScore">0</span></div>
+  </div>
+  <div class="sr" id="scoreSr">Host 0, Guest 0</div>
+  <div class="pill waiting" id="statusPill">WAITING</div>
+</header>
+
+<div id="hud">
+  <div class="hint" id="controlHint">HOST — <b>W / S</b> MOVE · FIRST TO 7</div>
+  <div class="actions">
+    <button class="btn small" id="btnRematch" type="button" disabled>REMATCH</button>
+    <button class="btn small ghost" id="btnLeave" type="button">MENU</button>
+  </div>
+</div>
+
+<div id="stamp" aria-hidden="true">PORTALTAB PONG v1.0.0 · BUILD 2026-12-20 22:45 IST</div>
+
+<!-- ===================== ATTRACT / HANDSHAKE SCREEN ===================== -->
+<div id="overlay">
+  <div class="attract">
+    <h1 class="title">PORTALTAB <em>PONG</em></h1>
+    <p class="sub">SERVERLESS TWO-PC ARCADE · WEBRTC · FIRST TO 7</p>
+
+    <!-- menu -->
+    <div class="panel" id="menuPanel">
+      <div class="row">
+        <button class="btn" id="btnHost" type="button">HOST</button>
+        <button class="btn" id="btnJoin" type="button">JOIN</button>
+      </div>
+      <p class="msg blink" id="insertPrompt">&gt; INSERT CODE</p>
+    </div>
+
+    <!-- host flow -->
+    <div class="panel hidden" id="hostPanel">
+      <label for="offerOut">1 · OFFER CODE — SEND THIS TO YOUR GUEST</label>
+      <textarea id="offerOut" readonly spellcheck="false" placeholder="GATHERING CANDIDATES…"></textarea>
+      <div class="row"><button class="btn small" id="btnCopyOffer" type="button">COPY OFFER</button></div>
+      <label for="answerIn">2 · ANSWER CODE — PASTE WHAT THE GUEST SENDS BACK</label>
+      <textarea id="answerIn" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="PTP1z…"></textarea>
+      <div class="row">
+        <button class="btn" id="btnConnectHost" type="button">CONNECT</button>
+        <button class="btn small ghost" id="btnHostBack" type="button">BACK</button>
+      </div>
+    </div>
+
+    <!-- guest flow -->
+    <div class="panel hidden" id="joinPanel">
+      <label for="offerIn">1 · OFFER CODE — PASTE WHAT THE HOST SENT YOU</label>
+      <textarea id="offerIn" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="PTP1z…"></textarea>
+      <div class="row"><button class="btn" id="btnConnectGuest" type="button">CONNECT</button></div>
+      <div id="answerBlock" class="hidden">
+        <label for="answerOut" style="display:block;margin-top:10px">2 · ANSWER CODE — SEND THIS BACK TO THE HOST</label>
+        <textarea id="answerOut" readonly spellcheck="false" placeholder="PTP1z…"></textarea>
+        <div class="row"><button class="btn small" id="btnCopyAnswer" type="button">COPY ANSWER</button></div>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn small ghost" id="btnJoinBack" type="button">BACK</button>
+      </div>
+    </div>
+
+    <p class="msg" id="overlayMsg" role="status"></p>
+  </div>
+</div>
+
+<script>
+(function () {
+"use strict";
+
+/* ============================================================================
+   PORTALTAB PONG
+   ----------------------------------------------------------------------------
+   A two-PC networked Pong. No server, no libraries, no build step.
+
+   Architecture in one paragraph:
+     Two browsers open an RTCPeerConnection directly to each other. The host
+     creates an offer, waits for ICE gathering, packs the SDP into a short
+     "offer code" (PTP1 + deflate-raw + base64url). The guest pastes it, builds
+     an answer, and hands back an "answer code". Once the SCTP data channels
+     open, the game runs: each player renders their OWN half of a shared court
+     plus the seam in the middle. Only one player ever simulates the ball at a
+     time; when the ball reaches the seam the owner hands it over with a
+     latched, acknowledged, deduplicated handoff message.
+
+   Court model (world units):
+     The court is 2 * HALF_W wide and COURT_H tall. World x runs 0 .. 2*HALF_W.
+     The host's half is [0, HALF_W] and the host's screen shows exactly that
+     slice, paddle on the left, seam on the right. The guest's half is
+     [HALF_W, 2*HALF_W] and the guest's screen shows that slice, seam on the
+     left, paddle on the right. Both players see the same y axis.
+   ========================================================================== */
+
+/* ---------------------------------------------------------------- build id */
+var BUILD_VERSION = "1.0.0";
+var BUILD_TIME = "2026-12-20 22:45 IST";
+
+/* --------------------------------------------------------------- constants */
+var HALF_W = 640;            // world width of one player's half
+var COURT_H = 400;           // world height of the court
+var PADDLE_W = 14;
+var PADDLE_H = 72;
+var PADDLE_INSET = 30;       // paddle centre distance from the outer wall
+var BALL_SIZE = 16;
+var BASE_SPEED = 430;        // world units / second
+var MAX_SPEED = 980;
+var SPEED_UP = 1.045;        // classic Pong: every paddle hit adds speed
+var MAX_BOUNCE = 0.92;       // radians, ~53 degrees off the paddle normal
+var PADDLE_SPEED = 560;      // keyboard paddle speed, world units / second
+var WIN_SCORE = 7;
+
+var HANDOFF_TIMEOUT = 420;   // ms to wait for ack before re-sending
+var HANDOFF_RETRIES = 2;     // then the seam reverts to a solid wall
+var HEARTBEAT_MS = 1000;
+var PEER_TIMEOUT_MS = 4000;
+var PAD_INTERVAL = 33;       // ms between paddle updates (~30 Hz)
+var HANDSHAKE_HINT_MS = 30000;
+
+var COL = { bg:"#000000", fg:"#ffffff", dim:"#8a8a8a", accent:"#00ff66", danger:"#ff3333" };
+
+var RTC_CONFIG = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
+var CODE_PREFIX = "PTP1";
+
+/* ----------------------------------------------------------- tiny helpers */
+function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+function now() { return performance.now(); }
+function $(id) { return document.getElementById(id); }
+
+var reducedMQ = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+var REDUCED_MOTION = !!(reducedMQ && reducedMQ.matches);
+if (reducedMQ) {
+  var onMotionChange = function (e) { REDUCED_MOTION = e.matches; };
+  if (reducedMQ.addEventListener) reducedMQ.addEventListener("change", onMotionChange);
+  else if (reducedMQ.addListener) reducedMQ.addListener(onMotionChange);
+}
+
+/* ------------------------------------------------------------------- DOM */
+var canvas = $("court");
+var ctx = canvas.getContext("2d");
+var elHostScore = $("hostScore");
+var elGuestScore = $("guestScore");
+var elScoreSr = $("scoreSr");
+var elPill = $("statusPill");
+var elHint = $("controlHint");
+var elRematch = $("btnRematch");
+var elLeave = $("btnLeave");
+var overlay = $("overlay");
+var overlayMsg = $("overlayMsg");
+var menuPanel = $("menuPanel");
+var hostPanel = $("hostPanel");
+var joinPanel = $("joinPanel");
+var answerBlock = $("answerBlock");
+
+/* -------------------------------------------------------------- game state */
+var game = {
+  role: null,              // "host" | "guest"
+  status: "idle",          // idle | offering | connecting | connected | disconnected
+  pc: null,
+  ctl: null,               // reliable, ordered control channel
+  pad: null,               // unreliable, unordered paddle channel
+  hostScore: 0,
+  guestScore: 0,
+  winner: null,            // "host" | "guest" | null
+  paused: false,
+  ball: { x: HALF_W * 0.5, y: COURT_H * 0.5, vx: 0, vy: 0, owner: null },
+  latch: null,             // { id, since, retries } — set while waiting for an ack
+  seenHandoffs: new Set(), // dedupe set: a handoff id is applied exactly once
+  handoffSeq: 0,
+  lastRxAt: 0,
+  lastPingAt: 0,
+  lastPadSentAt: 0,
+  connectedAt: 0,
+  handshakeTimer: null
+};
+
+var paddles = {
+  host:  { y: COURT_H / 2, target: COURT_H / 2 },
+  guest: { y: COURT_H / 2, target: COURT_H / 2 }
+};
+
+var trail = [];            // last few ball positions for the pixel trail
+var particles = [];        // paddle-hit pixel debris
+var seamFlash = 0;         // 0..1 portal flash on a crossing
+var hitFlash = 0;          // 0..1 paddle hit flash
+var spawnPulse = 0;        // 0..1 ball scale-in after arriving through the seam
+var screenFlash = 0;       // 0..1 whole-screen point flash
+
+/* --------------------------------------------------------- canvas sizing */
+var dpr = 1, vw = 0, vh = 0;
+function resizeCanvas() {
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  vw = window.innerWidth;
+  vh = window.innerHeight;
+  canvas.width = Math.max(1, Math.round(vw * dpr));
+  canvas.height = Math.max(1, Math.round(vh * dpr));
+  if (typeof applyRoleUi === "function") applyRoleUi();
+}
+window.addEventListener("resize", resizeCanvas);
+window.addEventListener("orientationchange", resizeCanvas);
+resizeCanvas();
+
+/* ============================================================================
+   1. SIGNAL CODEC
+   Format: "PTP1" + <kind> + base64url(payload)
+     kind "z"  -> payload is deflate-raw(JSON)
+     kind "r"  -> payload is raw JSON bytes (fallback when CompressionStream
+                  is unavailable)
+   JSON payload: { t:"offer"|"answer", sdp:<full SDP including a=candidate
+                   lines>, v:1, ts:<ms> }
+   base64url (no +, /, =) so the code survives chat apps that mangle those
+   characters, and so it can be copy-pasted with stray whitespace.
+   ========================================================================== */
+function bytesToB64url(bytes) {
+  var bin = "", CH = 0x8000, i;
+  for (i = 0; i < bytes.length; i += CH) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+  }
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function b64urlToBytes(str) {
+  var s = String(str).replace(/-/g, "+").replace(/_/g, "/");
+  while (s.length % 4) s += "=";
+  var bin = atob(s);
+  var out = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function deflateRaw(bytes) {
+  var cs = new CompressionStream("deflate-raw");
+  var stream = new Blob([bytes]).stream().pipeThrough(cs);
+  return new Response(stream).arrayBuffer().then(function (ab) { return new Uint8Array(ab); });
+}
+function inflateRaw(bytes) {
+  var ds = new DecompressionStream("deflate-raw");
+  var stream = new Blob([bytes]).stream().pipeThrough(ds);
+  return new Response(stream).arrayBuffer().then(function (ab) { return new Uint8Array(ab); });
+}
+
+/** Pack a signal object into a short, chat-safe code string. */
+function packSignal(obj) {
+  var raw = new TextEncoder().encode(JSON.stringify(obj));
+  if (typeof CompressionStream !== "function") {
+    return Promise.resolve(CODE_PREFIX + "r" + bytesToB64url(raw));
+  }
+  return deflateRaw(raw).then(function (packed) {
+    return CODE_PREFIX + "z" + bytesToB64url(packed);
+  }).catch(function () {
+    return CODE_PREFIX + "r" + bytesToB64url(raw);
+  });
+}
+
+/** Unpack a code string. Throws Error with a human-readable reason. */
+function unpackSignal(code) {
+  var clean = String(code || "").replace(/\s+/g, "");
+  if (!clean) return Promise.reject(new Error("Paste a code first."));
+  if (clean.indexOf(CODE_PREFIX) !== 0) {
+    return Promise.reject(new Error("That is not a PortalTab Pong code — it must start with PTP1."));
+  }
+  var kind = clean.charAt(CODE_PREFIX.length);
+  var body = clean.slice(CODE_PREFIX.length + 1);
+  var bytes;
+  try {
+    bytes = b64urlToBytes(body);
+  } catch (e) {
+    return Promise.reject(new Error("Code is corrupted (not valid base64url)."));
+  }
+  var decode;
+  if (kind === "z") {
+    if (typeof DecompressionStream !== "function") {
+      return Promise.reject(new Error("This browser cannot decompress codes. Use a current Chrome, Edge, Firefox or Safari."));
+    }
+    decode = inflateRaw(bytes);
+  } else if (kind === "r") {
+    decode = Promise.resolve(bytes);
+  } else {
+    return Promise.reject(new Error("Unknown code format."));
+  }
+  return decode.then(function (raw) {
+    var obj;
+    try { obj = JSON.parse(new TextDecoder().decode(raw)); }
+    catch (e) { throw new Error("Code payload is not valid JSON."); }
+    if (!obj || typeof obj.sdp !== "string" || !obj.t) throw new Error("Code is missing its session description.");
+    return obj;
+  }, function () {
+    throw new Error("Code is corrupted or truncated — copy the whole code and try again.");
+  });
+}
+
+/* ============================================================================
+   2. WEBRTC HANDSHAKE  (serverless: the two players are the signalling channel)
+   ========================================================================== */
+function newPeerConnection() {
+  var pc = new RTCPeerConnection(RTC_CONFIG);
+  pc._ice = [];                       // candidates seen on the wire
+  pc.onicecandidate = function (ev) {
+    if (ev.candidate && ev.candidate.candidate) pc._ice.push(ev.candidate);
+  };
+  return pc;
+}
+
+/** Resolve when ICE gathering finishes, or after `timeoutMs` with what we have. */
+function waitForIce(pc, timeoutMs) {
+  timeoutMs = timeoutMs || 2500;
+  if (pc.iceGatheringState === "complete") return Promise.resolve();
+  return new Promise(function (resolve) {
+    var done = false;
+    function finish() {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      pc.removeEventListener("icegatheringstatechange", check);
+      resolve();
+    }
+    function check() { if (pc.iceGatheringState === "complete") finish(); }
+    var timer = setTimeout(finish, timeoutMs);
+    pc.addEventListener("icegatheringstatechange", check);
+  });
+}
+
+/** Identity of a candidate line, ignoring trailing ufrag/network-cost noise. */
+function candidateKey(line) {
+  var p = String(line).replace(/^a=/, "").split(" ");
+  if (p.length < 6) return String(line);
+  return p[0] + "|" + p[2] + "|" + p[4] + "|" + p[5];  // foundation|proto|ip|port
+}
+
+/**
+ * Return the local SDP with every gathered candidate present, as a clean
+ * \r\n-terminated document (a blank line inside an SDP is a fatal parse error,
+ * so empty lines are dropped and candidates are deduped by address, not by
+ * exact string — the ICE event adds "ufrag …" that the SDP line does not).
+ */
+function sdpWithCandidates(pc) {
+  var sdp = (pc.localDescription && pc.localDescription.sdp) || "";
+  var lines = sdp.split(/\r\n|\n/).filter(function (l) { return l.length > 0; });
+  var seen = {};
+  lines.forEach(function (l) {
+    if (l.indexOf("a=candidate:") === 0) seen[candidateKey(l)] = true;
+  });
+  var extra = [];
+  (pc._ice || []).forEach(function (c) {
+    if (!c || !c.candidate) return;
+    var line = "a=" + c.candidate;
+    var k = candidateKey(line);
+    if (seen[k]) return;
+    seen[k] = true;
+    extra.push(line);
+  });
+  // Drop any existing end-of-candidates marker; we list them all explicitly.
+  lines = lines.filter(function (l) { return l.indexOf("a=end-of-candidates") !== 0; });
+  if (extra.length) lines = lines.concat(extra);
+  return lines.join("\r\n") + "\r\n";
+}
+
+/**
+ * HOST step 1 — create the offer code.
+ * Creates both data channels BEFORE the offer so the SCTP m-line is included.
+ */
+function createOffer() {
+  closePeer();
+  game.role = "host";
+  game.status = "offering";
+  applyRoleUi();
+  setStatus("waiting");
+
+  var pc = newPeerConnection();
+  game.pc = pc;
+  connectPeer(pc);
+
+  attachDataChannel(pc.createDataChannel("ctl", { ordered: true }));
+  attachDataChannel(pc.createDataChannel("pad", { ordered: false, maxRetransmits: 0 }));
+
+  return pc.createOffer()
+    .then(function (offer) { return pc.setLocalDescription(offer); })
+    .then(function () { return waitForIce(pc, 2500); })
+    .then(function () {
+      return packSignal({ t: "offer", sdp: sdpWithCandidates(pc), v: 1, ts: Date.now() });
+    });
+}
+
+/** GUEST step 1 — read the host's offer code and apply it. */
+function acceptOffer(codeText) {
+  return unpackSignal(codeText).then(function (sig) {
+    if (sig.t !== "offer") throw new Error("That is an ANSWER code. Paste the OFFER code from the host.");
+    closePeer();
+    game.role = "guest";
+    game.status = "connecting";
+    applyRoleUi();
+    setStatus("waiting");
+
+    var pc = newPeerConnection();
+    game.pc = pc;
+    connectPeer(pc);
+    return pc.setRemoteDescription({ type: "offer", sdp: sig.sdp });
+  });
+}
+
+/** GUEST step 2 — build the answer code to send back. */
+function createAnswer() {
+  var pc = game.pc;
+  if (!pc) return Promise.reject(new Error("No pending offer. Paste the offer code first."));
+  return pc.createAnswer()
+    .then(function (answer) { return pc.setLocalDescription(answer); })
+    .then(function () { return waitForIce(pc, 2500); })
+    .then(function () {
+      return packSignal({ t: "answer", sdp: sdpWithCandidates(pc), v: 1, ts: Date.now() });
+    });
+}
+
+/** HOST step 2 — apply the guest's answer code. */
+function acceptAnswer(codeText) {
+  return unpackSignal(codeText).then(function (sig) {
+    if (sig.t !== "answer") throw new Error("That is an OFFER code. Paste the ANSWER code from the guest.");
+    if (!game.pc) throw new Error("Create an offer first.");
+    return game.pc.setRemoteDescription({ type: "answer", sdp: sig.sdp });
+  });
+}
+
+/** Wire connection-level handlers onto a peer connection. */
+function connectPeer(pc) {
+  pc.ondatachannel = function (ev) { attachDataChannel(ev.channel); };
+  pc.onconnectionstatechange = function () {
+    var st = pc.connectionState;
+    if (st === "connected") {
+      markConnected();
+    } else if (st === "failed" || st === "closed") {
+      markDisconnected("connection " + st);
+    }
+    // "disconnected" can be transient — heartbeatTick() decides after 4 s.
+  };
+}
+
+/** Register a data channel and route its messages. */
+function attachDataChannel(ch) {
+  if (!ch) return;
+  ch.onmessage = onDataChannelMessage;
+  ch.onopen = function () {
+    if (ch.label === "ctl") {
+      flushOutbox();
+      markConnected();
+    }
+  };
+  ch.onclose = function () {
+    if (ch.label === "ctl") markDisconnected("data channel closed");
+  };
+  if (ch.label === "ctl") game.ctl = ch;
+  else if (ch.label === "pad") game.pad = ch;
+}
+
+/* ------------------------------------------------------------------ outbox */
+/* Messages queued while the control channel is still "connecting". */
+var outbox = [];
+function sendCtl(msg) {
+  var ch = game.ctl;
+  if (!ch) return false;
+  if (ch.readyState === "open") {
+    try { ch.send(JSON.stringify(msg)); return true; } catch (e) { return false; }
+  }
+  if (ch.readyState === "connecting") {
+    if (outbox.length < 64) outbox.push(msg);
+    return true;
+  }
+  return false;
+}
+function flushOutbox() {
+  var q = outbox.splice(0, outbox.length);
+  q.forEach(function (m) { sendCtl(m); });
+}
+
+/* --------------------------------------------------------- connection state */
+function markConnected() {
+  if (game.status === "connected") return;
+  var first = !game.connectedAt;
+  game.status = "connected";
+  game.connectedAt = now();
+  game.lastRxAt = now();
+  game.lastPingAt = 0;
+  game.paused = false;
+  setStatus("connected");
+  hideOverlay();
+  elRematch.disabled = false;
+  clearTimeout(game.handshakeTimer);
+
+  // Deterministic opening state on both machines, then the host re-broadcasts
+  // an authoritative reset so any drift is corrected.
+  resetGame(false);
+  if (game.role === "host") sendCtl({ t: "reset", serve: game._serve, scores: { host: 0, guest: 0 } });
+  void first;
+}
+
+function markDisconnected(reason) {
+  if (game.status === "disconnected" || game.status === "idle") return;
+  game.status = "disconnected";
+  game.paused = true;          // ball freezes: the seam is a solid wall again
+  game.latch = null;
+  setStatus("disconnected");
+  elRematch.disabled = true;
+  showMessage("PEER LOST — " + String(reason || "").toUpperCase() + ". RELOAD TO RECONNECT.", "err");
+}
+
+function closePeer() {
+  if (game.ctl) { try { game.ctl.close(); } catch (e) {} }
+  if (game.pad) { try { game.pad.close(); } catch (e) {} }
+  if (game.pc) { try { game.pc.close(); } catch (e) {} }
+  game.ctl = game.pad = game.pc = null;
+  outbox.length = 0;
+}
+
+/* ============================================================================
+   3. MESSAGE ROUTER
+   ========================================================================== */
+function onDataChannelMessage(ev) {
+  var msg;
+  try { msg = JSON.parse(ev.data); } catch (e) { return; }
+  if (!msg || typeof msg.t !== "string") return;
+  game.lastRxAt = now();
+
+  var label = (ev.target && ev.target.label) || (ev.currentTarget && ev.currentTarget.label) || "";
+
+  if (label === "pad" || msg.t === "pad") {
+    onPaddleMessage(msg);
+    return;
+  }
+
+  switch (msg.t) {
+    case "handoff":  onHandoff(msg); break;
+    case "ack":      onAck(msg); break;
+    case "point":    onPoint(msg); break;
+    case "reset":    onReset(msg); break;
+    case "rematch":  onRematchRequest(); break;
+    case "ping":     sendCtl({ t: "pong", ts: msg.ts }); break;
+    case "pong":     break;
+    case "bye":      markDisconnected("peer left"); break;
+    default: break;
+  }
+}
+
+function onPaddleMessage(msg) {
+  var side = remoteSide();
+  if (!side) return;
+  paddles[side].target = clamp(Number(msg.y) || 0, PADDLE_H / 2, COURT_H - PADDLE_H / 2);
+}
+
+/* ============================================================================
+   4. OWNERSHIP-LATCH HANDOFF
+   ----------------------------------------------------------------------------
+   The ball lives in exactly one simulator at a time.
+
+     owner === myRole   -> I integrate the ball, bounce walls and MY paddle,
+                           and watch for the seam.
+     owner === other    -> the peer integrates; I only render.
+     owner === null     -> nobody: we are between owners (or paused).
+
+   When the ball touches the seam, trySeamHandoff():
+     1. clamps the ball to the seam edge (it "parks" in the portal),
+     2. sets game.latch = { id, since, retries } — this latch is what stops
+        stepPhysics() from integrating another frame of ball motion, so the
+        ball cannot leave twice,
+     3. sends { t:"handoff", id, x, y, vx, vy, angle, sp } on the control
+        channel.
+
+   The receiver (onHandoff) applies it once, flips ownership to itself, and
+   replies { t:"ack", id }. The sender's latch clears on that ack. If no ack
+   arrives within HANDOFF_TIMEOUT the sender re-sends the SAME id; the receiver
+   recognises the id in game.seenHandoffs, re-acks, and does not spawn a second
+   ball. After HANDOFF_RETRIES the sender gives up and the seam becomes a solid
+   wall for that rally (the ball bounces back instead of vanishing).
+   ========================================================================== */
+function localSide() { return game.role; }
+function remoteSide() {
+  if (game.role === "host") return "guest";
+  if (game.role === "guest") return "host";
+  return null;
+}
+function paddleX(side) { return side === "host" ? PADDLE_INSET : (2 * HALF_W - PADDLE_INSET); }
+
+/** Called by the owner when the ball reaches the seam. Returns true if sent. */
+function trySeamHandoff() {
+  if (!game.role) return false;
+  if (game.latch) return false;                                  // already in flight
+  if (!game.ctl || game.ctl.readyState !== "open") return false;  // no link: wall
+
+  var b = game.ball;
+  var id = (game.role === "host" ? "H" : "G") + "-" + (++game.handoffSeq) + "-" + Date.now().toString(36);
+
+  // Park the ball exactly on the seam edge while we wait for the ack.
+  b.x = game.role === "host" ? HALF_W - BALL_SIZE / 2 : HALF_W + BALL_SIZE / 2;
+
+  game.latch = { id: id, since: now(), retries: 0 };
+  seamFlash = 1;
+  trail.length = 0;
+  sendHandoff(id);
+  return true;
+}
+
+/** Transmit the handoff payload for a given id (also used for retries). */
+function sendHandoff(id) {
+  var b = game.ball;
+  sendCtl({
+    t: "handoff",
+    id: id,
+    x: Math.round(b.x * 100) / 100,
+    y: Math.round(b.y * 100) / 100,
+    vx: Math.round(b.vx * 100) / 100,
+    vy: Math.round(b.vy * 100) / 100,
+    angle: Math.round(Math.atan2(b.vy, b.vx) * 1000) / 1000,
+    sp: Math.round(Math.hypot(b.vx, b.vy) * 100) / 100
+  });
+}
+
+/** Acknowledge a handoff id back to the sender. */
+function ackHandoff(id) {
+  sendCtl({ t: "ack", id: id });
+}
+
+/** Receiver side of the handoff. Applies exactly once per id. */
+function onHandoff(msg) {
+  var b = game.ball;
+
+  // Dedupe: a retry of an id we already applied gets an ack and nothing else.
+  if (game.seenHandoffs.has(msg.id)) { ackHandoff(msg.id); return; }
+
+  // If we already own the ball, refuse the transfer but still ack, so the
+  // sender drops its latch instead of retrying forever.
+  if (b.owner === game.role) { game.seenHandoffs.add(msg.id); ackHandoff(msg.id); return; }
+
+  game.seenHandoffs.add(msg.id);
+  if (game.seenHandoffs.size > 96) {
+    var firstKey = game.seenHandoffs.values().next().value;
+    game.seenHandoffs.delete(firstKey);
+  }
+
+  // Adopt the ball, nudged just inside our own half of the seam.
+  b.x = game.role === "host"
+    ? Math.min(Number(msg.x) || HALF_W, HALF_W - BALL_SIZE / 2)
+    : Math.max(Number(msg.x) || HALF_W, HALF_W + BALL_SIZE / 2);
+  b.y = clamp(Number(msg.y) || COURT_H / 2, BALL_SIZE / 2, COURT_H - BALL_SIZE / 2);
+  b.vx = Number(msg.vx) || 0;
+  b.vy = Number(msg.vy) || 0;
+  b.owner = game.role;
+
+  game.latch = null;
+  trail.length = 0;
+  seamFlash = 1;
+  spawnPulse = 1;
+
+  ackHandoff(msg.id);
+}
+
+/** Sender side: the peer confirms it now owns the ball. */
+function onAck(msg) {
+  if (game.latch && game.latch.id === msg.id) {
+    game.latch = null;
+    // Ownership has moved: we stop integrating immediately (already the case,
+    // because stepPhysics() returns while a latch is set).
+    game.ball.owner = remoteSide();
+  }
+}
+
+/* ============================================================================
+   5. PHYSICS
+   ========================================================================== */
+var keys = Object.create(null);
+var dragging = false;
+
+function moveLocalPaddle(dt) {
+  if (!game.role) return;
+  var p = paddles[game.role];
+  var dir = 0;
+  if (keys["w"] || keys["arrowup"]) dir -= 1;
+  if (keys["s"] || keys["arrowdown"]) dir += 1;
+  if (dir) {
+    p.y = clamp(p.y + dir * PADDLE_SPEED * dt, PADDLE_H / 2, COURT_H - PADDLE_H / 2);
+    p.target = p.y;
+  }
+}
+
+function lerpRemotePaddle(dt) {
+  var side = remoteSide();
+  if (!side) return;
+  var p = paddles[side];
+  var k = 1 - Math.exp(-22 * dt);      // frame-rate independent smoothing
+  p.y += (p.target - p.y) * k;
+  p.y = clamp(p.y, PADDLE_H / 2, COURT_H - PADDLE_H / 2);
+}
+
+function decayFx(dt) {
+  var d = Math.min(1, dt * 6);
+  seamFlash = Math.max(0, seamFlash - d);
+  hitFlash = Math.max(0, hitFlash - Math.min(1, dt * 9));
+  spawnPulse = Math.max(0, spawnPulse - Math.min(1, dt * 7));
+  screenFlash = Math.max(0, screenFlash - Math.min(1, dt * 5));
+}
+
+function updateParticles(dt) {
+  for (var i = particles.length - 1; i >= 0; i--) {
+    var p = particles[i];
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vx *= 0.90;
+    p.vy *= 0.90;
+    p.life -= dt;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+}
+
+function spawnParticles(x, y) {
+  if (REDUCED_MOTION) return;
+  for (var i = 0; i < 8; i++) {
+    particles.push({
+      x: x, y: y,
+      vx: (Math.random() * 2 - 1) * 230,
+      vy: (Math.random() * 2 - 1) * 230,
+      life: 0.18 + Math.random() * 0.14,
+      max: 0.32
+    });
+  }
+}
+
+function bounceOffPaddle(paddleCentreY, dirSign) {
+  var b = game.ball;
+  var offset = clamp((b.y - paddleCentreY) / (PADDLE_H / 2), -1, 1);
+  var angle = offset * MAX_BOUNCE;
+  var sp = Math.min(Math.hypot(b.vx, b.vy) * SPEED_UP, MAX_SPEED);
+  b.vx = Math.cos(angle) * sp * dirSign;
+  b.vy = Math.sin(angle) * sp;
+  // Push the ball clear of the paddle so it cannot re-collide next frame.
+  b.x = dirSign > 0
+    ? paddleX("host") + PADDLE_W / 2 + BALL_SIZE / 2 + 0.5
+    : paddleX("guest") - PADDLE_W / 2 - BALL_SIZE / 2 - 0.5;
+  hitFlash = 1;
+  spawnParticles(b.x, b.y);
+  trail.length = 0;
+}
+
+/**
+ * One physics step. dt in seconds; clamped so a tab-switch stall cannot
+ * tunnel the ball through a paddle.
+ */
+function stepPhysics(dt) {
+  dt = clamp(dt || 0, 0, 0.05);
+  decayFx(dt);
+  updateParticles(dt);
+
+  if (!game.role || game.status !== "connected" || game.paused || game.winner) return;
+
+  moveLocalPaddle(dt);
+  lerpRemotePaddle(dt);
+
+  /* ---- ownership latch: nothing moves while we wait for the ack ---- */
+  if (game.latch) {
+    var age = now() - game.latch.since;
+    if (age > HANDOFF_TIMEOUT) {
+      if (game.latch.retries < HANDOFF_RETRIES) {
+        game.latch.retries++;
+        game.latch.since = now();
+        sendHandoff(game.latch.id);          // same id: receiver dedupes it
+      } else {
+        // The peer never acknowledged. Revert the seam to a solid wall.
+        var bb = game.ball;
+        game.latch = null;
+        bb.owner = game.role;
+        bb.vx = (game.role === "host" ? -1 : 1) * Math.abs(bb.vx);
+        bb.x = game.role === "host" ? HALF_W - BALL_SIZE : HALF_W + BALL_SIZE;
+        seamFlash = 0;
+        hitFlash = 1;
+      }
+    }
+    return;
+  }
+
+  /* ---- only the owner integrates the ball ---- */
+  if (game.ball.owner !== game.role) return;
+
+  var b = game.ball;
+  var r = BALL_SIZE / 2;
+  var isHost = game.role === "host";
+
+  b.x += b.vx * dt;
+  b.y += b.vy * dt;
+
+  /* walls */
+  if (b.y < r) { b.y = r; b.vy = Math.abs(b.vy); }
+  else if (b.y > COURT_H - r) { b.y = COURT_H - r; b.vy = -Math.abs(b.vy); }
+
+  /* my paddle */
+  var myP = paddles[game.role];
+  var px = paddleX(game.role);
+  var overlapY = (b.y + r >= myP.y - PADDLE_H / 2) && (b.y - r <= myP.y + PADDLE_H / 2);
+  if (isHost) {
+    if (b.vx < 0 && overlapY && (b.x - r) <= (px + PADDLE_W / 2) && (b.x + r) >= (px - PADDLE_W / 2)) {
+      bounceOffPaddle(myP.y, 1);
+    }
+  } else {
+    if (b.vx > 0 && overlapY && (b.x + r) >= (px - PADDLE_W / 2) && (b.x - r) <= (px + PADDLE_W / 2)) {
+      bounceOffPaddle(myP.y, -1);
+    }
+  }
+
+  /* trail sample (one entry per frame; the renderer draws hard pixel steps) */
+  if (!REDUCED_MOTION) {
+    trail.push({ x: b.x, y: b.y });
+    if (trail.length > 4) trail.shift();
+  }
+
+  /* seam / portal */
+  if (isHost) {
+    if (b.vx > 0 && (b.x + r) >= HALF_W) { trySeamHandoff(); return; }
+  } else {
+    if (b.vx < 0 && (b.x - r) <= HALF_W) { trySeamHandoff(); return; }
+  }
+
+  /* my outer wall: the opponent scores */
+  if (isHost && b.x < -BALL_SIZE) { awardPoint("guest"); return; }
+  if (!isHost && b.x > 2 * HALF_W + BALL_SIZE) { awardPoint("host"); return; }
+}
+
+/* ============================================================================
+   6. SCORING / SERVING / REMATCH
+   ========================================================================== */
+function makeServe() {
+  return {
+    y: COURT_H * (0.30 + Math.random() * 0.40),
+    angle: (Math.random() * 0.60 - 0.30)      // radians off horizontal
+  };
+}
+
+/** Place the ball in `side`'s half, travelling away from them. */
+function spawnServe(side, serve) {
+  var b = game.ball;
+  var sp = BASE_SPEED;
+  var dir = side === "host" ? 1 : -1;
+  serve = serve || makeServe();
+  b.x = side === "host" ? HALF_W * 0.5 : HALF_W * 1.5;
+  b.y = clamp(serve.y, PADDLE_H, COURT_H - PADDLE_H);
+  b.vx = Math.cos(serve.angle) * sp * dir;
+  b.vy = Math.sin(serve.angle) * sp;
+  b.owner = side;
+  trail.length = 0;
+  game.latch = null;
+}
+
+function awardPoint(scorer) {
+  if (game.winner) return;
+  var scores = {
+    host: game.hostScore + (scorer === "host" ? 1 : 0),
+    guest: game.guestScore + (scorer === "guest" ? 1 : 0)
+  };
+  var serve = makeServe();
+  sendCtl({ t: "point", host: scores.host, guest: scores.guest, scorer: scorer, serve: serve });
+  applyPoint(scores, scorer, serve);
+}
+
+function onPoint(msg) {
+  applyPoint(
+    { host: Number(msg.host) || 0, guest: Number(msg.guest) || 0 },
+    msg.scorer === "host" ? "host" : "guest",
+    msg.serve || makeServe()
+  );
+}
+
+/** Both machines run this from the same data, so the serve is identical. */
+function applyPoint(scores, scorer, serve) {
+  game.hostScore = scores.host;
+  game.guestScore = scores.guest;
+  screenFlash = REDUCED_MOTION ? 0 : 1;
+  updateScoreboard(true);
+
+  if (game.hostScore >= WIN_SCORE || game.guestScore >= WIN_SCORE) {
+    game.winner = game.hostScore >= WIN_SCORE ? "host" : "guest";
+    game.ball.owner = null;
+    game.ball.vx = 0;
+    game.ball.vy = 0;
+    game.latch = null;
+    elRematch.disabled = false;
+    return;
+  }
+  // The player who conceded serves.
+  spawnServe(scorer === "host" ? "guest" : "host", serve);
+}
+
+function resetGame(broadcast) {
+  game.hostScore = 0;
+  game.guestScore = 0;
+  game.winner = null;
+  game.paused = false;
+  game.latch = null;
+  game.seenHandoffs.clear();
+  game.handoffSeq = 0;
+  paddles.host.y = paddles.host.target = COURT_H / 2;
+  paddles.guest.y = paddles.guest.target = COURT_H / 2;
+  trail.length = 0;
+  particles.length = 0;
+  screenFlash = 0;
+  seamFlash = 0;
+  hitFlash = 0;
+  spawnPulse = 0;
+
+  var serve = makeServe();
+  game._serve = serve;                 // remembered so markConnected can rebroadcast
+  spawnServe("host", serve);
+  updateScoreboard(true);
+  elRematch.disabled = game.status !== "connected";
+  if (broadcast) sendCtl({ t: "reset", serve: serve, scores: { host: 0, guest: 0 } });
+}
+
+function onReset(msg) {
+  resetGame(false);
+  if (msg && msg.serve) spawnServe("host", msg.serve);
+}
+
+function requestRematch() {
+  if (game.status !== "connected") return;
+  if (game.role === "host") resetGame(true);
+  else sendCtl({ t: "rematch" });
+}
+
+function onRematchRequest() {
+  if (game.role === "host") resetGame(true);
+}
+
+/* ============================================================================
+   7. HEARTBEAT
+   ========================================================================== */
+function heartbeatTick(t) {
+  if (game.status !== "connected") return;
+  if (t - game.lastPingAt >= HEARTBEAT_MS) {
+    game.lastPingAt = t;
+    sendCtl({ t: "ping", ts: Math.round(t) });
+  }
+  if (t - game.lastRxAt > PEER_TIMEOUT_MS) {
+    markDisconnected("peer silent");
+  }
+}
+
+/* ============================================================================
+   8. PADDLE BROADCAST (~30 Hz, unreliable channel)
+   ========================================================================== */
+function maybeSendPaddle(t) {
+  if (game.status !== "connected") return;
+  var ch = game.pad;
+  if (!ch || ch.readyState !== "open") return;
+  if (t - game.lastPadSentAt < PAD_INTERVAL) return;
+  game.lastPadSentAt = t;
+  var p = paddles[game.role];
+  if (!p) return;
+  try { ch.send(JSON.stringify({ t: "pad", y: Math.round(p.y) })); } catch (e) { /* channel closing */ }
+}
+
+/* ============================================================================
+   9. RENDER
+   ========================================================================== */
+function render(t) {
+  var s = Math.min(vw / HALF_W, vh / COURT_H);
+  var ox = (vw - HALF_W * s) / 2;
+  var oy = (vh - COURT_H * s) / 2;
+  // Each player sees only their own half of the shared court: the host shows
+  // world x [0, HALF_W], the guest shows [HALF_W, 2*HALF_W].
+  var halfOffset = game.role === "guest" ? HALF_W : 0;
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = COL.bg;
+  ctx.fillRect(0, 0, vw, vh);
+
+  ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * (ox - halfOffset * s), dpr * oy);
+
+  drawCourt();
+  drawSeam();
+  drawPaddles();
+  drawBall();
+  drawParticles();
+  drawBanners(t);
+
+  if (screenFlash > 0) {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = screenFlash > 0.5 ? "rgba(255,255,255,0.16)" : "rgba(255,255,255,0.07)";
+    ctx.fillRect(0, 0, vw, vh);
+  }
+}
+
+function drawCourt() {
+  ctx.fillStyle = "rgba(255,255,255,0.16)";
+  ctx.fillRect(0, 0, 2 * HALF_W, 2);              // top rail
+  ctx.fillRect(0, COURT_H - 2, 2 * HALF_W, 2);    // bottom rail
+  var outerX = game.role === "guest" ? 2 * HALF_W - 2 : 0;
+  ctx.fillRect(outerX, 0, 2, COURT_H);            // outer wall, behind the paddle
+}
+
+function drawSeam() {
+  var b = game.ball;
+  var mine = game.status === "connected" && b.owner === game.role;
+  // The seam only brightens for a ball that is actually on THIS screen.
+  var near = mine ? clamp(1 - Math.abs(b.x - HALF_W) / 200, 0, 1) : 0;
+  var glow = Math.max(near * 0.55, seamFlash);
+
+  // Stepped pixel glow (no blur): 6 hard-edged bands either side of the seam.
+  if (glow > 0.02 && !REDUCED_MOTION) {
+    for (var i = 0; i < 6; i++) {
+      var w = 8 + i * 11;
+      var a = glow * (0.11 - i * 0.016);
+      if (a <= 0.004) continue;
+      ctx.fillStyle = "rgba(0,255,102," + a.toFixed(3) + ")";
+      ctx.fillRect(HALF_W - w / 2, 0, w, COURT_H);
+    }
+  }
+
+  // Dashed seam line, flush against the portal edge of this screen.
+  var sx = game.role === "guest" ? HALF_W + 2 : HALF_W - 6;
+  var alpha = 0.20 + 0.80 * glow;
+  ctx.fillStyle = "rgba(0,255,102," + alpha.toFixed(3) + ")";
+  for (var y = 4; y < COURT_H; y += 28) ctx.fillRect(sx, y, 4, 14);
+}
+
+function drawPaddles() {
+  var sides = ["host", "guest"];
+  for (var i = 0; i < sides.length; i++) {
+    var side = sides[i];
+    var p = paddles[side];
+    var x = Math.round(paddleX(side) - PADDLE_W / 2);
+    var y = Math.round(p.y - PADDLE_H / 2);
+    // phosphor halo (one dim rect, not a blur — cheap and pixel-crisp)
+    ctx.fillStyle = "rgba(255,255,255,0.16)";
+    ctx.fillRect(x - 3, y - 3, PADDLE_W + 6, PADDLE_H + 6);
+    ctx.fillStyle = (side === game.role && hitFlash > 0.35) ? COL.accent : COL.fg;
+    ctx.fillRect(x, y, PADDLE_W, PADDLE_H);
+  }
+}
+
+function drawBall() {
+  if (game.status !== "connected" && game.status !== "disconnected") return;
+  var b = game.ball;
+  var size, i;
+
+  // The ball exists on exactly one screen. If the peer owns it, all we draw is
+  // a dim marker parked at the portal, at the height it left through.
+  if (b.owner && b.owner !== game.role) {
+    var gx = game.role === "guest" ? HALF_W + 4 : HALF_W - 10;
+    var pulse = REDUCED_MOTION ? 0.45 : 0.35 + 0.25 * Math.abs(Math.sin(now() / 260));
+    ctx.fillStyle = "rgba(0,255,102," + pulse.toFixed(2) + ")";
+    ctx.fillRect(gx, Math.round(b.y) - 3, 6, 6);
+    return;
+  }
+
+  // trail: 4 hard pixel steps, shrinking and fading — never a smooth blur
+  if (!REDUCED_MOTION && trail.length) {
+    for (i = 0; i < trail.length; i++) {
+      var k = (i + 1) / trail.length;                 // older entries are smaller
+      size = Math.max(4, Math.round(BALL_SIZE * (0.25 + 0.5 * k)));
+      ctx.fillStyle = "rgba(255,255,255," + (0.05 + 0.15 * k).toFixed(3) + ")";
+      ctx.fillRect(Math.round(trail[i].x - size / 2), Math.round(trail[i].y - size / 2), size, size);
+    }
+  }
+
+  // arrival scale-in, in three hard steps
+  size = BALL_SIZE;
+  if (spawnPulse > 0 && !REDUCED_MOTION) {
+    size = Math.round(BALL_SIZE * (spawnPulse > 0.66 ? 0.55 : (spawnPulse > 0.33 ? 0.8 : 1)));
+  }
+  var bx = Math.round(b.x - size / 2);
+  var by = Math.round(b.y - size / 2);
+
+  // accent rim while parked in the portal
+  if (game.latch || (spawnPulse > 0 && !REDUCED_MOTION)) {
+    ctx.fillStyle = "rgba(0,255,102,0.35)";
+    ctx.fillRect(bx - 3, by - 3, size + 6, size + 6);
+  }
+  ctx.fillStyle = COL.fg;
+  ctx.fillRect(bx, by, size, size);
+}
+
+function drawParticles() {
+  for (var i = 0; i < particles.length; i++) {
+    var p = particles[i];
+    var a = clamp(p.life / p.max, 0, 1);
+    ctx.fillStyle = "rgba(255,255,255," + a.toFixed(2) + ")";
+    ctx.fillRect(Math.round(p.x) - 2, Math.round(p.y) - 2, 4, 4);
+  }
+}
+
+function drawBanners(t) {
+  var CX = HALF_W / 2;                 // centre of this player's screen
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
+  if (game.winner) {
+    var on = REDUCED_MOTION ? true : (Math.floor(t / 420) % 2 === 0);
+    if (on) {
+      ctx.fillStyle = COL.accent;
+      ctx.font = "bold 46px 'Courier New', monospace";
+      ctx.fillText((game.winner === "host" ? "HOST" : "GUEST") + " WINS", CX, COURT_H / 2 - 30);
+    }
+    ctx.fillStyle = COL.dim;
+    ctx.font = "bold 15px 'Courier New', monospace";
+    ctx.fillText("PRESS R OR TAP REMATCH", CX, COURT_H / 2 + 30);
+    return;
+  }
+
+  if (game.status === "disconnected") {
+    ctx.fillStyle = COL.danger;
+    ctx.font = "bold 38px 'Courier New', monospace";
+    ctx.fillText("PEER LOST", CX, COURT_H / 2 - 14);
+    ctx.fillStyle = COL.dim;
+    ctx.font = "bold 14px 'Courier New', monospace";
+    ctx.fillText("SEAM LOCKED · RELOAD TO RECONNECT", CX, COURT_H / 2 + 26);
+    return;
+  }
+
+  if (game.latch) {
+    ctx.fillStyle = "rgba(0,255,102,0.75)";
+    ctx.font = "bold 13px 'Courier New', monospace";
+    ctx.fillText("HANDOFF…", game.role === "host" ? HALF_W - 70 : HALF_W + 70, 24);
+  }
+}
+
+/* ============================================================================
+   10. MAIN LOOP
+   ========================================================================== */
+var lastT = 0;
+function frame(t) {
+  requestAnimationFrame(frame);
+  var dt = lastT ? (t - lastT) / 1000 : 0;
+  lastT = t;
+  stepPhysics(dt);
+  heartbeatTick(t);
+  maybeSendPaddle(t);
+  render(t);
+}
+requestAnimationFrame(frame);
+
+/* ============================================================================
+   11. UI WIRING
+   ========================================================================== */
+function setStatus(kind) {
+  elPill.classList.remove("connected", "disconnected", "waiting");
+  if (kind === "connected") {
+    elPill.textContent = "CONNECTED";
+    elPill.classList.add("connected");
+  } else if (kind === "disconnected") {
+    elPill.textContent = "DISCONNECTED";
+    elPill.classList.add("disconnected");
+  } else {
+    elPill.textContent = "WAITING";
+    elPill.classList.add("waiting");
+  }
+}
+
+function updateScoreboard() {
+  var hs = String(game.hostScore), gs = String(game.guestScore);
+  if (elHostScore.textContent !== hs) { elHostScore.textContent = hs; flashNumber(elHostScore); }
+  if (elGuestScore.textContent !== gs) { elGuestScore.textContent = gs; flashNumber(elGuestScore); }
+  var sr = "Host " + game.hostScore + ", Guest " + game.guestScore;
+  if (elScoreSr.textContent !== sr) elScoreSr.textContent = sr;
+}
+
+function flashNumber(el) {
+  if (REDUCED_MOTION) return;
+  el.classList.remove("pop");
+  void el.offsetWidth;      // restart the animation (one reflow per score change)
+  el.classList.add("pop");
+}
+
+function applyRoleUi() {
+  var portrait = vh > vw;
+  var tail = " · FIRST TO " + WIN_SCORE + (portrait ? " · ROTATE FOR FULL COURT" : "");
+  if (game.role === "host") {
+    elHint.innerHTML = "HOST — <b>W / S</b> MOVE" + tail;
+    canvas.setAttribute("aria-label",
+      "PortalTab Pong court as HOST: your paddle on the left, the ball, and the glowing seam on the right. Use W and S to move your paddle.");
+  } else if (game.role === "guest") {
+    elHint.innerHTML = "GUEST — <b>&uarr; / &darr;</b> OR DRAG" + tail;
+    canvas.setAttribute("aria-label",
+      "PortalTab Pong court as GUEST: the glowing seam on the left, the ball, and your paddle on the right. Use the up and down arrow keys, or drag, to move your paddle.");
+  } else {
+    elHint.innerHTML = "HOST — <b>W / S</b> MOVE" + tail;
+  }
+}
+
+function showMessage(text, kind) {
+  overlayMsg.textContent = text || "";
+  overlayMsg.className = "msg" + (kind ? " " + kind : "");
+}
+
+function hideOverlay() {
+  overlay.classList.add("hidden");
+}
+
+function showOverlay(view) {
+  overlay.classList.remove("hidden");
+  menuPanel.classList.toggle("hidden", view !== "menu");
+  hostPanel.classList.toggle("hidden", view !== "host");
+  joinPanel.classList.toggle("hidden", view !== "join");
+  if (view === "join") $("offerIn").focus();
+  if (view === "host") $("offerOut").focus();
+}
+
+function backToMenu() {
+  closePeer();
+  clearTimeout(game.handshakeTimer);
+  game.role = null;
+  game.status = "idle";
+  game.connectedAt = 0;
+  game.paused = true;
+  setStatus("waiting");
+  applyRoleUi();
+  elRematch.disabled = true;
+  showMessage("");
+  $("answerBlock").classList.add("hidden");
+  $("offerOut").value = "";
+  $("answerOut").value = "";
+  showOverlay("menu");
+}
+
+/* ---- copy helper (clipboard API with a select+execCommand fallback) ---- */
+function copyFrom(el, btn) {
+  var text = el.value || "";
+  if (!text) { showMessage("NOTHING TO COPY YET.", "err"); return; }
+  function done(ok) {
+    var old = btn.textContent;
+    btn.textContent = ok ? "COPIED" : "SELECT + CTRL-C";
+    setTimeout(function () { btn.textContent = old; }, 1200);
+  }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(function () { done(true); }, function () { legacyCopy(el, done); });
+  } else {
+    legacyCopy(el, done);
+  }
+}
+function legacyCopy(el, done) {
+  try {
+    el.focus();
+    el.select();
+    var ok = document.execCommand("copy");
+    done(!!ok);
+  } catch (e) { done(false); }
+}
+
+function startHandshakeTimer() {
+  clearTimeout(game.handshakeTimer);
+  game.handshakeTimer = setTimeout(function () {
+    if (game.status !== "connected") {
+      showMessage("STILL WAITING… SWAP CODES AGAIN, AND CHECK BOTH TABS ARE ON THE SAME NETWORK (OR STUN IS REACHABLE).", "err");
+    }
+  }, HANDSHAKE_HINT_MS);
+}
+
+/* ---- buttons ---- */
+$("btnHost").addEventListener("click", function () {
+  showOverlay("host");
+  showMessage("GATHERING ICE CANDIDATES…");
+  createOffer().then(function (code) {
+    $("offerOut").value = code;
+    showMessage("STEP 1 DONE — SEND THE OFFER CODE. THEN PASTE THE ANSWER CODE BELOW.", "ok");
+    startHandshakeTimer();
+  }).catch(function (err) {
+    showMessage("COULD NOT CREATE OFFER: " + (err && err.message ? err.message : err), "err");
+  });
+});
+
+$("btnJoin").addEventListener("click", function () {
+  showOverlay("join");
+  showMessage("");
+});
+
+$("btnHostBack").addEventListener("click", backToMenu);
+$("btnJoinBack").addEventListener("click", backToMenu);
+$("btnLeave").addEventListener("click", backToMenu);
+
+$("btnConnectGuest").addEventListener("click", function () {
+  showMessage("READING OFFER CODE…");
+  acceptOffer($("offerIn").value).then(function () {
+    showMessage("BUILDING ANSWER CODE…");
+    return createAnswer();
+  }).then(function (code) {
+    $("answerOut").value = code;
+    answerBlock.classList.remove("hidden");
+    $("answerOut").focus();
+    showMessage("STEP 2 DONE — SEND THE ANSWER CODE BACK. WAITING FOR THE HOST…", "ok");
+    startHandshakeTimer();
+  }).catch(function (err) {
+    showMessage("HANDSHAKE FAILED: " + (err && err.message ? err.message : err), "err");
+  });
+});
+
+$("btnConnectHost").addEventListener("click", function () {
+  showMessage("LINKING…");
+  acceptAnswer($("answerIn").value).then(function () {
+    showMessage("ANSWER APPLIED — WAITING FOR THE GUEST'S DATA CHANNEL…", "ok");
+    startHandshakeTimer();
+  }).catch(function (err) {
+    showMessage("HANDSHAKE FAILED: " + (err && err.message ? err.message : err), "err");
+  });
+});
+
+$("btnCopyOffer").addEventListener("click", function () { copyFrom($("offerOut"), this); });
+$("btnCopyAnswer").addEventListener("click", function () { copyFrom($("answerOut"), this); });
+elRematch.addEventListener("click", requestRematch);
+
+/* ---- keyboard ---- */
+window.addEventListener("keydown", function (e) {
+  var k = (e.key || "").toLowerCase();
+  if (k === "w" || k === "s" || k === "arrowup" || k === "arrowdown" || k === " ") {
+    if (document.activeElement && document.activeElement.tagName === "TEXTAREA") return;
+    e.preventDefault();
+  }
+  keys[k] = true;
+  if (k === "r" && game.winner && game.status === "connected") requestRematch();
+});
+window.addEventListener("keyup", function (e) {
+  keys[(e.key || "").toLowerCase()] = false;
+});
+window.addEventListener("blur", function () {
+  keys = Object.create(null);
+  dragging = false;
+});
+
+/* ---- pointer / touch drag ---- */
+function pointerToWorldY(clientY) {
+  var s = Math.min(vw / HALF_W, vh / COURT_H);
+  var oy = (vh - COURT_H * s) / 2;
+  return clamp((clientY - oy) / s, PADDLE_H / 2, COURT_H - PADDLE_H / 2);
+}
+function movePaddleTo(worldY) {
+  if (!game.role) return;
+  var p = paddles[game.role];
+  p.y = clamp(worldY, PADDLE_H / 2, COURT_H - PADDLE_H / 2);
+  p.target = p.y;
+}
+canvas.addEventListener("pointerdown", function (e) {
+  dragging = true;
+  try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+  movePaddleTo(pointerToWorldY(e.clientY));
+});
+canvas.addEventListener("pointermove", function (e) {
+  if (!dragging) return;
+  movePaddleTo(pointerToWorldY(e.clientY));
+});
+canvas.addEventListener("pointerup", function () { dragging = false; });
+canvas.addEventListener("pointercancel", function () { dragging = false; });
+canvas.addEventListener("pointerleave", function () { dragging = false; });
+
+/* ---- page lifecycle ---- */
+window.addEventListener("beforeunload", function () {
+  sendCtl({ t: "bye" });
+  closePeer();
+});
+document.addEventListener("visibilitychange", function () {
+  if (!document.hidden) lastT = 0;   // avoid a huge dt after a background tab
+});
+
+/* ============================================================================
+   12. TEST HOOK
+   window.__pong — used by the loopback harness in SUBMISSION.md.
+   ========================================================================== */
+window.__pong = {
+  version: BUILD_VERSION,
+  build: BUILD_TIME,
+
+  get role() { return game.role; },
+  get status() { return game.status; },
+  get score() { return { host: game.hostScore, guest: game.guestScore }; },
+  get winner() { return game.winner; },
+  get ball() {
+    var b = game.ball;
+    return { x: b.x, y: b.y, vx: b.vx, vy: b.vy, owner: b.owner };
+  },
+  get latch() {
+    if (!game.latch) return null;
+    return { id: game.latch.id, retries: game.latch.retries, age: Math.round(now() - game.latch.since) };
+  },
+  get peer() {
+    return {
+      connected: game.status === "connected",
+      connectionState: game.pc ? game.pc.connectionState : "none",
+      ctl: game.ctl ? game.ctl.readyState : "none",
+      pad: game.pad ? game.pad.readyState : "none",
+      lastRxAgo: Math.round(now() - game.lastRxAt)
+    };
+  },
+
+  /** Full snapshot for assertions. */
+  state: function () {
+    return {
+      role: game.role,
+      status: game.status,
+      score: { host: game.hostScore, guest: game.guestScore },
+      ball: window.__pong.ball,
+      latch: window.__pong.latch,
+      peer: window.__pong.peer,
+      winner: game.winner,
+      paused: game.paused,
+      seenHandoffs: game.seenHandoffs.size
+    };
+  },
+
+  /** Park the ball on the seam and fire a real handoff right now. */
+  forceHandoff: function () {
+    if (!game.role) return false;
+    var b = game.ball;
+    b.owner = game.role;
+    b.y = COURT_H / 2;
+    b.vy = 0;
+    b.vx = game.role === "host" ? BASE_SPEED : -BASE_SPEED;
+    b.x = game.role === "host" ? HALF_W - BALL_SIZE / 2 - 1 : HALF_W + BALL_SIZE / 2 + 1;
+    game.latch = null;
+    return trySeamHandoff();
+  },
+
+  /** Teleport the ball (world coordinates). */
+  setBall: function (o) {
+    var b = game.ball;
+    if (!o) return;
+    if (typeof o.x === "number") b.x = o.x;
+    if (typeof o.y === "number") b.y = o.y;
+    if (typeof o.vx === "number") b.vx = o.vx;
+    if (typeof o.vy === "number") b.vy = o.vy;
+    if (typeof o.owner === "string" || o.owner === null) b.owner = o.owner;
+  },
+
+  /** Move a paddle directly (world y of the paddle centre). */
+  setPaddle: function (side, y) {
+    if (!paddles[side]) return;
+    paddles[side].y = clamp(y, PADDLE_H / 2, COURT_H - PADDLE_H / 2);
+    paddles[side].target = paddles[side].y;
+  },
+
+  /** Step the physics by hand (seconds). */
+  step: function (dt) { stepPhysics(dt); },
+
+  /** Award a point as if the ball had left the court. */
+  awardPoint: function (scorer) { awardPoint(scorer); },
+
+  /** Local reset (broadcast only from the host, same as the rematch button). */
+  reset: function (broadcast) { resetGame(!!broadcast); },
+
+  /** Ask the peer to rematch, exactly like the REMATCH button. */
+  rematch: function () { requestRematch(); },
+
+  /** Raw access for deeper probes. */
+  _game: game,
+  _paddles: paddles,
+  _const: { HALF_W: HALF_W, COURT_H: COURT_H, BALL_SIZE: BALL_SIZE, WIN_SCORE: WIN_SCORE, BASE_SPEED: BASE_SPEED }
+};
+
+/* ---- boot ---- */
+applyRoleUi();
+setStatus("waiting");
+showOverlay("menu");
+
+})();
+</script>
+</body>
+</html>
